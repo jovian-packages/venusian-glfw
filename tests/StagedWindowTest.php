@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 use GLFWwindow;
-use Jovian\Engines\Vulkan\VulkanDevice;
+use Jovian\Engines\deprecated2\VulkanDevice;
 use Jovian\Toolkits\Glfw\Bridge\GlfwBridgeDriver;
 use Jovian\Toolkits\Glfw\Providers\VenusianGlfwServiceProvider;
 use Jovian\Toolkits\Glfw\Windows\GlfwStagedWindow;
