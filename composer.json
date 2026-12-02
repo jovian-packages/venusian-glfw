@@ -1,16 +1,13 @@
 {
     "name": "jovian/venusian-glfw",
-    "description": "The 'glfw' stager for Venusian Surface: staged windows on GLFW 3.4 through ext-glfw, presented through their OpenGL context, on macOS and Linux.",
+    "description": "The 'glfw' stager for Venusian topside: staged windows on GLFW 3.4 through ext-glfw, on macOS and Linux.",
     "type": "library",
     "keywords": [
         "framework",
         "venusian",
-        "surface",
+        "topside",
         "windows",
-        "glfw",
-        "opengl",
-        "vulkan",
-        "metal"
+        "glfw"
     ],
     "license": "MIT",
     "homepage": "https://venusian.projectsaturnstudios.com/ecosystem/jovian/venusian-glfw/0.11.x",
@@ -26,24 +23,21 @@
     ],
     "require": {
         "php": "~8.4.27||^8.5.12",
-        "ext-glfw": "^0.11.0",
-        "ext-opengl": "^0.11.0",
-        "venusian-surface/bridge": "^0.11.0",
+        "ext-glfw": "^0.11.1",
         "venusian-surface/contracts": "^0.11.0",
-        "venusian-surface/drawing": "^0.11.0",
-        "venusian-surface/human-input": "^0.11.0",
+        "venusian-surface/engines": "^0.11.0",
+        "venusian-surface/nuts-and-bolts": "^0.11.0",
         "venusian-surface/windows": "^0.11.0",
         "venusian-voyager/nuts-and-bolts": "^0.11.0"
     },
     "require-dev": {
-        "jovian/venusian-vulkan": "^0.11.0",
         "pestphp/pest": "^4",
-        "venusian-voyager/vessel": "^0.11.0"
+        "venusian-voyager/vessel": "^0.11.0",
+        "venusian/topside": "^0.11.0"
     },
     "suggest": {
-        "ext-appkit": "Required on macOS (the session refuses to connect without it): a press's click count and a scroll's precision come from the current NSEvent; also the CGL handle of a lent GL context, the Metal layer, the safe area.",
-        "ext-metal": "On macOS with ext-appkit: lending a CAMetalLayer.",
-        "ext-vulkan": "Lending a VkSurfaceKHR."
+        "ext-opengl": "The 'opengl' kind of surface.",
+        "ext-vulkan": "The 'vulkan' kind of surface."
     },
     "autoload": {
         "psr-4": {

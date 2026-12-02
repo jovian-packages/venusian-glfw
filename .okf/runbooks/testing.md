@@ -1,22 +1,21 @@
 ---
 type: Runbook
 title: Testing
-description: Real windows on the Mac (php84, zhp) and the Pi (Wayland, X11); temporary path repositories for Surface's splits and venusian-vulkan.
+description: What the suite checks, and how one test file is run.
 resource: tests/
 tags: [glfw, pest]
 status: draft
-generated: { by: claude-opus/5.5, at: 2026-10-08T18:00:00Z }
+generated: { by: claude-sonnet/5.5, at: 2026-12-02T20:48:46Z }
 sources:
-  - id: pest
-    resource: tests/Pest.php
-    title: tests/Pest.php
+  - id: tests
+    resource: tests/
+    title: tests/
 ---
 
 # Steps
 
-* `tests/Pest.php` fails with a message without ext-glfw and ext-opengl. `stager()` is one driver for the process; `GLFW_TEST_PLATFORM` (`cocoa`, `wayland`, `x11`) picks GLFW's platform.
-* Surface's 0.11 splits and jovian/venusian-vulkan are not on Packagist: add path repositories to `<surface>/src/Surface/*` and `../venusian-vulkan` for the run, `composer update`.
-* Mac: `php84 -d memory_limit=128M vendor/bin/pest`, then `zhp`. The Vulkan lend skips where GLFW finds no Vulkan loader.
-* Pi: copy this package, the Surface checkout and venusian-vulkan without `vendor/`, `.git` and locks (`tar` piped into `fnk`) to the same relative paths; then `WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=/run/user/1000 GLFW_TEST_PLATFORM=wayland php -d memory_limit=128M vendor/bin/pest`, and with `DISPLAY=:0 GLFW_TEST_PLATFORM=x11`.
-* The suite shows windows, goes full screen and switches display modes: announce it before a run.
-* After: remove `vendor/`, `composer.lock` and the repository entries; `composer.json` carries none.
+* Tests check what GLFW's own calls read back. Nothing depends on the machine's screens, and no window suite is run.
+* A change is checked by the one test file it touches: `zhp -d pcov.enabled=0 -d memory_limit=128M vendor/bin/pest tests/<File>.php`.
+* `tests/Pest.php` gives every test a framework core with topside and this package registered, `glfw` named in `windows.default`. A window a test opens is hidden.
+* The suite's composer resolves topside through `venusian/topside` in `require-dev`. In a workbench beside the local trees, `venusian/topside` and `venusian/framework` come in as path repositories.
+* `deprecated-tests/` holds the earlier stager's tests. They are not run.

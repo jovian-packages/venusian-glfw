@@ -4,8 +4,8 @@ okf_version: "0.2"
 
 # jovian/venusian-glfw
 
-* [Stager](architecture/stager.md) - GlfwBridgeDriver, GlfwSession polled at the pace, GlfwStagedWindow: GL present with damaged uploads, modes, displays, capabilities by platform, three lent surfaces, remaking for Vulkan.
+* [Stager](architecture/stager.md) - the 'glfw' stager on topside's staged-window contracts: GlfwStager, GlfwWindow, the surface manager and GlfwSurface, the opengl kind and how it shows a frame, the vulkan and native refusals, the provider and config.
 
 # Runbooks
 
-* [Testing](runbooks/testing.md) - real windows on the Mac (php84, zhp) and the Pi (Wayland, X11), temporary path repositories.
+* [Testing](runbooks/testing.md) - what GLFW's own calls read back; one test file at a time; no window suite.
