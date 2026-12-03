@@ -13,23 +13,36 @@ use VkCommandPool;
 use VkSwapchainKHR;
 use VkDeviceMemory;
 use VkCommandBuffer;
+use Closure;
+use Throwable;
 use VkPhysicalDevice;
 use Surface\Engines\PixelMemory;
 use Surface\NutsAndBolts\FormatSpec;
 use Jovian\Toolkits\Glfw\GlfwException;
+use Surface\Contracts\Engines\EngineException;
 use Jovian\Toolkits\Glfw\Contracts\GlfwSurface;
 
 /**
- * The 'vulkan' kind: no client API on the window, a Vulkan surface from glfwCreateWindowSurface(), and a swapchain on
- * it. A frame is shown with no shader and no pipeline: the changed rects go from the frame's address into an image of
+ * The 'vulkan' kind: no client API on the window, and nothing of Vulkan's own until the first frame shown, which makes
+ * an instance, a surface from glfwCreateWindowSurface(), a device and a swapchain on the surface. A frame is shown with no shader and no pipeline: the changed rects go from the frame's address into an image of
  * the kind's own with a host image copy, one command buffer copies that image to the acquired swapchain image, and the
  * swapchain image is presented.
  *
  * The device is the first Vulkan 1.4 device Vulkan lists, CPU devices after every other type, that presents to the
- * window, reports host image copy and can make the kind's image. What the surface takes is said in one place, uploads(): each 8-bit UNORM
- * format the surface lists in the sRGB nonlinear color space, in its order. The kind's image has the swapchain's
- * format, and both are made again for a frame of another size or format, or when Vulkan says the swapchain is out of
- * date.
+ * window, reports host image copy and can make the kind's image. formats() is what the kind uploads, premultiplied
+ * BGRA then RGBA, said without a device; what the window's surface offers of them is read with the device, in one
+ * place, uploads(), and a frame in a format it does not offer is refused. The kind's image has the swapchain's format,
+ * and both are made again for a frame of another size or format, or when Vulkan says the swapchain is out of date.
+ * When any of it cannot be made, what was made is destroyed, and the next frame makes it again.
+ *
+ * A hidden window, by GLFW's own visible attribute, has no image to give: its frames are copied into the kind's image
+ * and nothing is handed to the swapchain; when it is shown, the image held is presented once.
+ *
+ * On Linux it also lends the window's place to the vulkan GPU driver, as the surface create-info of GLFW's native
+ * handles: a VkXlibSurfaceCreateInfoKHR on X11, a VkWaylandSurfaceCreateInfoKHR on Wayland. A window takes one
+ * swapchain, so a window that has lent its place shows no frame, and one asked to show a frame lends it no more, from
+ * the moment it is asked, whether or not the frame could be shown. A
+ * window that lends makes nothing of Vulkan's own: the driver makes the surface from the create-info.
  */
 class VulkanSurface implements GlfwSurface
 {
@@ -56,10 +69,19 @@ class VulkanSurface implements GlfwSurface
 
     private ?VkFence $done = null;
 
-    /** @var list<array{FormatSpec, int, int}> each format a frame can come in, the Vulkan format and the color space it is shown in */
+    /** @var list<array{FormatSpec, int, int}> each format the surface offers a frame in, the Vulkan format and the color space it is shown in */
     private array $uploads = [];
 
     private ?\GLFWwindow $window = null;
+
+    /** The surface create-info, once the place has been lent. */
+    private ?object $place = null;
+
+    /** The last frame copied into the kind's image while the window was hidden, still to be presented. */
+    private ?PixelMemory $held = null;
+
+    /** Whether the window has been asked to show a frame: it lends its place no more. */
+    private bool $shows = false;
 
     private ?VkSwapchainKHR $swapchain = null;
 
@@ -96,7 +118,7 @@ class VulkanSurface implements GlfwSurface
     }
 
     /**
-     * @throws GlfwException When GLFW finds no Vulkan loader and driver, or the instance cannot be made.
+     * @throws GlfwException When GLFW finds no Vulkan loader and driver.
      */
     public function hint(): void
     {
@@ -105,69 +127,97 @@ class VulkanSurface implements GlfwSurface
         }
 
         glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-        $this->instance ??= $this->makeInstance();
     }
 
-    /**
-     * @throws GlfwException When the surface, the device or what it shows a frame with cannot be made.
-     */
     public function attach(\GLFWwindow $window): void
     {
         $this->window = $window;
-        self::check('glfwCreateWindowSurface', glfwCreateWindowSurface($this->instance->pointer(), $window, 0, $pointer));
-        $this->surface = VkSurfaceKHR::fromPointer($pointer);
-
-        $this->pickDevice();
-        $this->makeDevice();
-        $this->copyLayout = $this->copyLayout();
-
-        $pool = new \VkCommandPoolCreateInfo();
-        $pool->flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-        $pool->queueFamilyIndex = $this->family;
-        self::check('vkCreateCommandPool', vkCreateCommandPool($this->device, $pool, 0, $this->pool));
-        $buffers = new \VkCommandBufferAllocateInfo();
-        $buffers->commandPool = $this->pool;
-        $buffers->level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-        $buffers->commandBufferCount = 1;
-        self::check('vkAllocateCommandBuffers', vkAllocateCommandBuffers($this->device, $buffers, $allocated));
-        $this->commands = $allocated[0];
-        self::check('vkCreateSemaphore', vkCreateSemaphore($this->device, new \VkSemaphoreCreateInfo(), 0, $this->acquired));
-        $fence = new \VkFenceCreateInfo();
-        $fence->flags = VK_FENCE_CREATE_SIGNALED_BIT;
-        self::check('vkCreateFence', vkCreateFence($this->device, $fence, 0, $this->done));
-
-        glfwGetFramebufferSize($window, $width, $height);
-        $this->make($width, $height, $this->uploads[0][1], $this->uploads[0][2]);
     }
 
     public function formats(): array
     {
-        return array_column($this->uploads, 0);
+        return array_column(self::kindFormats(), 0);
     }
 
     /**
-     * @throws GlfwException When a Vulkan call answers anything but success, or the frame's rows are not a whole number
-     *                       of pixels apart.
+     * @throws GlfwException When the window has lent its place, no device can show frames on it, its surface does not
+     *                       offer the frame's format, a Vulkan call answers anything but success, or the frame's rows
+     *                       are not a whole number of pixels apart.
      */
     public function show(PixelMemory $memory, array $rects): void
     {
+        if (! is_null($this->place)) {
+            throw GlfwException::placeLent();
+        }
+
+        $this->shows = true;
+
         if ($memory->stride % 4 !== 0) {
             throw GlfwException::strideNotWhole($memory);
         }
 
+        if (is_null($this->device)) {
+            $this->orNothing(fn () => $this->begin($memory));
+            $rects = [[0, 0, $memory->width, $memory->height]];
+        }
+
+        [, $format, $colorSpace] = $this->uploadFor($memory->format);
+
         self::check('vkWaitForFences', vkWaitForFences($this->device, 1, [$this->done], true, PHP_INT_MAX));
 
-        [, $format, $colorSpace] = array_find($this->uploads, static fn (array $upload): bool => $upload[0]->equals($memory->format));
         if ($this->stale || $this->made !== [$memory->width, $memory->height, $format]) {
-            $this->make($memory->width, $memory->height, $format, $colorSpace);
+            $this->orNothing(fn () => $this->make($memory->width, $memory->height, $format, $colorSpace));
             $rects = [[0, 0, $memory->width, $memory->height]];
         }
 
         $this->copyIn($memory, $rects);
 
+        if (glfwGetWindowAttrib($this->window, GLFW_VISIBLE) === GLFW_FALSE) {
+            $this->held = $memory;
+
+            return;
+        }
+
+        $this->held = null;
+        $this->present($memory);
+    }
+
+    /**
+     * Presents the frame held while the window was hidden, from the kind's image; nothing when none was held. A
+     * swapchain Vulkan said is out of date is made again, and the image filled again from the frame's memory.
+     *
+     * @throws GlfwException When a Vulkan call answers anything but success.
+     */
+    public function windowShown(): void
+    {
+        $memory = $this->held;
+        if (is_null($memory)) {
+            return;
+        }
+
+        $this->held = null;
+        self::check('vkWaitForFences', vkWaitForFences($this->device, 1, [$this->done], true, PHP_INT_MAX));
+        if ($this->stale) {
+            [, $format, $colorSpace] = $this->uploadFor($memory->format);
+            $this->orNothing(fn () => $this->make($memory->width, $memory->height, $format, $colorSpace));
+            $this->copyIn($memory, [[0, 0, $memory->width, $memory->height]]);
+        }
+
+        $this->present($memory);
+    }
+
+    /**
+     * Copies the kind's image to the next swapchain image and presents it. A swapchain found out of date is made again
+     * and the image filled again from $memory.
+     *
+     * @throws GlfwException When a Vulkan call answers anything but success.
+     */
+    private function present(PixelMemory $memory): void
+    {
         $index = $this->acquire();
         if (is_null($index)) {
-            $this->make($memory->width, $memory->height, $format, $colorSpace);
+            [, $format, $colorSpace] = $this->uploadFor($memory->format);
+            $this->orNothing(fn () => $this->make($memory->width, $memory->height, $format, $colorSpace));
             $this->copyIn($memory, [[0, 0, $memory->width, $memory->height]]);
             $index = $this->acquire() ?? throw GlfwException::vulkanFailed('vkAcquireNextImageKHR', VK_ERROR_OUT_OF_DATE_KHR);
         }
@@ -199,14 +249,103 @@ class VulkanSurface implements GlfwSurface
         self::check('vkQueuePresentKHR', $presented);
     }
 
+    /** @return list<class-string> */
+    public function lends(): array
+    {
+        return match (glfwGetPlatform()) {
+            GLFW_PLATFORM_X11 => [\VkXlibSurfaceCreateInfoKHR::class],
+            GLFW_PLATFORM_WAYLAND => [\VkWaylandSurfaceCreateInfoKHR::class],
+            default => [],
+        };
+    }
+
+    /** @throws GlfwException When the window has been asked to show a frame. */
+    public function lend(string $form): object
+    {
+        if (is_null($this->window) || ! in_array($form, $this->lends(), true)) {
+            throw EngineException::notLent($form, is_null($this->window) ? [] : $this->lends());
+        }
+        if ($this->shows) {
+            throw GlfwException::framesShown();
+        }
+
+        return $this->place ??= $this->createInfo();
+    }
+
     public function release(): void
+    {
+        $this->destroy();
+        $this->window = null;
+        $this->place = null;
+        $this->shows = false;
+    }
+
+    /**
+     * Runs $make; when it throws, destroys everything of Vulkan's the window has, so nothing is left half built on it.
+     *
+     * @throws Throwable What $make threw.
+     */
+    private function orNothing(Closure $make): void
+    {
+        try {
+            $make();
+        } catch (Throwable $failed) {
+            $this->destroy();
+
+            throw $failed;
+        }
+    }
+
+    /**
+     * Everything the first frame shown needs: the instance, the window's surface, the device and what it records and
+     * waits with, and the swapchain for frames of $memory's size and format.
+     *
+     * @throws GlfwException When any of it cannot be made, or the surface does not offer the frame's format.
+     */
+    private function begin(PixelMemory $memory): void
+    {
+        $this->instance = $this->makeInstance();
+        self::check('glfwCreateWindowSurface', glfwCreateWindowSurface($this->instance->pointer(), $this->window, 0, $pointer));
+        $this->surface = VkSurfaceKHR::fromPointer($pointer);
+
+        $this->pickDevice();
+        [, $format, $colorSpace] = $this->uploadFor($memory->format);
+        $this->makeDevice();
+        $this->copyLayout = $this->copyLayout();
+
+        $pool = new \VkCommandPoolCreateInfo();
+        $pool->flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+        $pool->queueFamilyIndex = $this->family;
+        self::check('vkCreateCommandPool', vkCreateCommandPool($this->device, $pool, 0, $this->pool));
+        $buffers = new \VkCommandBufferAllocateInfo();
+        $buffers->commandPool = $this->pool;
+        $buffers->level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        $buffers->commandBufferCount = 1;
+        self::check('vkAllocateCommandBuffers', vkAllocateCommandBuffers($this->device, $buffers, $allocated));
+        $this->commands = $allocated[0];
+        self::check('vkCreateSemaphore', vkCreateSemaphore($this->device, new \VkSemaphoreCreateInfo(), 0, $this->acquired));
+        $fence = new \VkFenceCreateInfo();
+        $fence->flags = VK_FENCE_CREATE_SIGNALED_BIT;
+        self::check('vkCreateFence', vkCreateFence($this->device, $fence, 0, $this->done));
+
+        $this->make($memory->width, $memory->height, $format, $colorSpace);
+    }
+
+    /** Destroys what was made of Vulkan's, in order, however much of it there is. */
+    private function destroy(): void
     {
         if (! is_null($this->device)) {
             vkDeviceWaitIdle($this->device);
             $this->unmake();
-            vkDestroyCommandPool($this->device, $this->pool, 0);
-            vkDestroySemaphore($this->device, $this->acquired, 0);
-            vkDestroyFence($this->device, $this->done, 0);
+            if (! is_null($this->pool)) {
+                vkDestroyCommandPool($this->device, $this->pool, 0);
+            }
+            if (! is_null($this->acquired)) {
+                vkDestroySemaphore($this->device, $this->acquired, 0);
+            }
+            if (! is_null($this->done)) {
+                vkDestroyFence($this->device, $this->done, 0);
+            }
             vkDestroyDevice($this->device, 0);
         }
         if (! is_null($this->surface)) {
@@ -218,22 +357,64 @@ class VulkanSurface implements GlfwSurface
 
         $this->pool = $this->commands = $this->acquired = $this->done = null;
         $this->queue = $this->device = $this->physical = $this->surface = $this->instance = null;
-        $this->window = null;
+        $this->uploads = [];
+        $this->held = null;
     }
 
     /**
-     * What the surface takes, the format taken best first: each 8-bit UNORM format it lists in the sRGB nonlinear color
-     * space, in its order. B8G8R8A8_UNORM is premultiplied BGRA and R8G8B8A8_UNORM premultiplied RGBA: a frame's bytes
-     * are shown as they are.
+     * What the kind uploads, the format taken best first: premultiplied BGRA as B8G8R8A8_UNORM, then premultiplied RGBA
+     * as R8G8B8A8_UNORM, a frame's bytes shown as they are.
+     *
+     * @return list<array{FormatSpec, int}>
+     */
+    private static function kindFormats(): array
+    {
+        return [
+            [FormatSpec::bgra8Premultiplied(), VK_FORMAT_B8G8R8A8_UNORM],
+            [FormatSpec::rgba8Premultiplied(), VK_FORMAT_R8G8B8A8_UNORM],
+        ];
+    }
+
+    /**
+     * The upload for $format among those the window's surface offers.
+     *
+     * @return array{FormatSpec, int, int}
+     *
+     * @throws GlfwException When the surface does not offer it.
+     */
+    private function uploadFor(FormatSpec $format): array
+    {
+        return array_find($this->uploads, static fn (array $upload): bool => $upload[0]->equals($format))
+            ?? throw GlfwException::formatNotOffered($format, array_column($this->uploads, 0));
+    }
+
+    /** The surface create-info of the window's native handles, on the window system GLFW runs on. */
+    private function createInfo(): object
+    {
+        if (glfwGetPlatform() === GLFW_PLATFORM_X11) {
+            $info = new \VkXlibSurfaceCreateInfoKHR();
+            $info->dpy = glfwGetX11Display();
+            $info->window = glfwGetX11Window($this->window);
+
+            return $info;
+        }
+
+        $info = new \VkWaylandSurfaceCreateInfoKHR();
+        $info->display = glfwGetWaylandDisplay();
+        $info->surface = glfwGetWaylandWindow($this->window);
+
+        return $info;
+    }
+
+    /**
+     * What the surface offers of the kind's formats, in the surface's order: each it lists in the sRGB nonlinear color
+     * space.
      *
      * @return list<array{FormatSpec, int, int}>
      */
     private function uploads(VkPhysicalDevice $physical): array
     {
-        $formats = [
-            VK_FORMAT_B8G8R8A8_UNORM => FormatSpec::bgra8Premultiplied(),
-            VK_FORMAT_R8G8B8A8_UNORM => FormatSpec::rgba8Premultiplied(),
-        ];
+        $formats = array_column(self::kindFormats(), 0, 1);
 
         self::check('vkGetPhysicalDeviceSurfaceFormatsKHR', vkGetPhysicalDeviceSurfaceFormatsKHR($physical, $this->surface, $count, null));
         self::check('vkGetPhysicalDeviceSurfaceFormatsKHR', vkGetPhysicalDeviceSurfaceFormatsKHR($physical, $this->surface, $count, $listed));

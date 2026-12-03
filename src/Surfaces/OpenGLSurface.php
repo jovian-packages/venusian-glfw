@@ -5,6 +5,7 @@ namespace Jovian\Toolkits\Glfw\Surfaces;
 use Surface\Engines\PixelMemory;
 use Surface\NutsAndBolts\FormatSpec;
 use Jovian\Toolkits\Glfw\GlfwException;
+use Surface\Contracts\Engines\EngineException;
 use Jovian\Toolkits\Glfw\Contracts\GlfwSurface;
 
 /**
@@ -15,10 +16,22 @@ use Jovian\Toolkits\Glfw\Contracts\GlfwSurface;
  * What the context uploads is said in one place, uploads(), read once the context is current: each format a frame can
  * come in, with the texture's internal format and the format its rows are read in. The texture is made for the format
  * and size of the frame it is given, and made again when a frame comes in another.
+ *
+ * A hidden window, by GLFW's own visible attribute, has no image to give: its frames are uploaded into the texture and
+ * nothing is copied to the window or swapped; when it is shown, the texture held is copied and swapped once.
+ *
+ * Its place is its context, which it lends to the opengl GPU driver: a CGLContextObj on macOS, an EGLContext
+ * elsewhere, made current at every lend. GLFW sizes the context's drawable with the window.
  */
 class OpenGLSurface implements GlfwSurface
 {
     private ?\GLFWwindow $window = null;
+
+    /** Whether the texture holds a frame uploaded while the window was hidden, still to be swapped to it. */
+    private bool $held = false;
+
+    /** The context as lent, once it has been. */
+    private ?object $context = null;
 
     /** Whether the context is OpenGL ES. */
     private bool $es = false;
@@ -99,12 +112,43 @@ class OpenGLSurface implements GlfwSurface
         }
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
 
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, $this->framebuffer);
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-        // The texture's first row is the frame's top; the window's is its bottom: the copy turns it over.
-        glBlitFramebuffer(0, 0, $memory->width, $memory->height, 0, $memory->height, $memory->width, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-        glfwSwapBuffers($this->window);
+        if (glfwGetWindowAttrib($this->window, GLFW_VISIBLE) === GLFW_FALSE) {
+            $this->held = true;
+
+            return;
+        }
+
+        $this->swap();
+    }
+
+    /** Copies the frame held while the window was hidden to it and swaps once; nothing when none was held. */
+    public function windowShown(): void
+    {
+        if (! $this->held) {
+            return;
+        }
+
+        glfwMakeContextCurrent($this->window);
+        $this->swap();
+    }
+
+    /** @return list<class-string> */
+    public function lends(): array
+    {
+        return [$this->es ? \EGLContext::class : \CGLContextObj::class];
+    }
+
+    /** @throws GlfwException When the window's context cannot be made current. */
+    public function lend(string $form): object
+    {
+        if (is_null($this->window) || $form !== $this->lends()[0]) {
+            throw EngineException::notLent($form, is_null($this->window) ? [] : $this->lends());
+        }
+
+        glfwMakeContextCurrent($this->window);
+        $current = ($this->es ? eglGetCurrentContext() : CGLGetCurrentContext()) ?? throw GlfwException::contextNotCurrent();
+
+        return $this->context ??= $current;
     }
 
     public function release(): void
@@ -116,7 +160,21 @@ class OpenGLSurface implements GlfwSurface
         glfwMakeContextCurrent($this->window);
         $this->deleteTexture();
         glfwMakeContextCurrent(null);
+        $this->context = null;
         $this->window = null;
+    }
+
+    /** Copies the texture to the window, turned over, and swaps the buffers; the window's context is current. */
+    private function swap(): void
+    {
+        [$width, $height] = $this->made;
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, $this->framebuffer);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+        // The texture's first row is the frame's top; the window's is its bottom: the copy turns it over.
+        glBlitFramebuffer(0, 0, $width, $height, 0, $height, $width, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+        glfwSwapBuffers($this->window);
+        $this->held = false;
     }
 
     /**
@@ -187,5 +245,6 @@ class OpenGLSurface implements GlfwSurface
         $this->framebuffer = null;
         $this->texture = null;
         $this->made = null;
+        $this->held = false;
     }
 }

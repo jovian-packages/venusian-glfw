@@ -7,8 +7,8 @@ use Surface\Windows\StagedWindow;
 use Jovian\Toolkits\Glfw\Contracts\GlfwSurface;
 
 /**
- * A GLFW window: its pixel size is GLFW's framebuffer size, its scale GLFW's content scale, and its formats and the
- * showing of a frame are its kind of surface's. GLFW's framebuffer-size and content-scale callbacks say it may have
+ * A GLFW window: its pixel size is GLFW's framebuffer size, its scale GLFW's content scale, and its formats, the
+ * showing of a frame and the place it lends are its kind of surface's. GLFW's framebuffer-size and content-scale callbacks say it may have
  * changed. A close the library asks for (the window's close button, or Quit on macOS) sets GLFW's close flag, and the
  * stager closes the window after glfwPollEvents() returns: GLFW forbids destroying a window from inside a callback.
  */
@@ -80,6 +80,7 @@ class GlfwWindow extends StagedWindow
         $this->guardLive();
 
         glfwShowWindow($this->native);
+        $this->surface->windowShown();
 
         return $this;
     }
@@ -143,5 +144,15 @@ class GlfwWindow extends StagedWindow
     protected function applyMemory(PixelMemory $memory, array $rects): void
     {
         $this->surface->show($memory, $rects);
+    }
+
+    protected function readLends(): array
+    {
+        return $this->surface->lends();
+    }
+
+    protected function lendPlace(string $form): object
+    {
+        return $this->surface->lend($form);
     }
 }

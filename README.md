@@ -34,7 +34,9 @@ $window = Windows::open('Orrery', 1024, 768)->show();
 $window->setShown($list);   // a draw list, drawn by the configured engine
 ```
 
-A window opens hidden until `show()`. The `opengl` kind uses OpenGL 3.2 core on macOS and OpenGL ES 3.0 through EGL on Linux, and shows premultiplied BGRA or RGBA frames. The `vulkan` kind shows premultiplied BGRA or RGBA frames on a Vulkan 1.4 device with host image copy, and `native` is refused as currently unsupported.
+A window opens hidden until `show()`. The `opengl` kind uses OpenGL 3.2 core on macOS and OpenGL ES 3.0 through EGL on Linux, and shows premultiplied BGRA or RGBA frames. The `vulkan` kind shows premultiplied BGRA or RGBA frames, those the window's surface offers, on a Vulkan 1.4 device with host image copy; a window that only lends its place needs no such device, and `native` is refused as currently unsupported.
+
+A window also lends the place a GPU driver draws on, through its `surface()`: the `opengl` kind its context (`CGLContextObj` on macOS, `EGLContext` on Linux), and on Linux the `vulkan` kind the X11 or Wayland surface create-info. A `vulkan` window does one of the two: it shows frames, or it lends its place.
 
 ## Earlier code
 

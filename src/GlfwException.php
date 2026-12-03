@@ -3,6 +3,7 @@
 namespace Jovian\Toolkits\Glfw;
 
 use Surface\Engines\PixelMemory;
+use Surface\NutsAndBolts\FormatSpec;
 use Surface\Contracts\Windows\WindowException;
 
 /** What the GLFW stager refuses, each by name. */
@@ -33,6 +34,12 @@ class GlfwException extends WindowException
         return new self("{$call}() answered {$result}.");
     }
 
+    /** @param list<FormatSpec> $offered */
+    public static function formatNotOffered(FormatSpec $frame, array $offered): self
+    {
+        return new self("The 'vulkan' kind of surface: the window's Vulkan surface does not offer '{$frame->describe()}'. It offers: ".(implode('; ', array_map(static fn (FormatSpec $format): string => "'{$format->describe()}'", $offered)) ?: 'none').'.');
+    }
+
     public static function noHostImageCopy(): self
     {
         return new self("No Vulkan 1.4 device that presents to the window has host image copy.");
@@ -47,6 +54,21 @@ class GlfwException extends WindowException
     public static function noMemoryType(int $allowed): self
     {
         return new self(sprintf('The device has none of the memory types the image allows (bits 0x%X).', $allowed));
+    }
+
+    public static function contextNotCurrent(): self
+    {
+        return new self("The 'opengl' kind of surface could not make its window's context current to lend it.");
+    }
+
+    public static function placeLent(): self
+    {
+        return new self("The 'vulkan' kind of surface has lent this window's place, so it shows no frame on it: a window takes one swapchain.");
+    }
+
+    public static function framesShown(): self
+    {
+        return new self("The 'vulkan' kind of surface was asked to show a frame on this window, so it lends the place no more: a window takes one swapchain.");
     }
 
     public static function unsupported(string $kind): self
